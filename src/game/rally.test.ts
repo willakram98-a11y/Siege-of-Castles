@@ -96,3 +96,23 @@ test('pickActiveTrainingStruct prefers selected active training building over ke
   assert.equal(pickActiveTrainingStruct(null, keep, 0)?.id, 1);
   assert.equal(pickActiveTrainingStruct(null, makeStruct({ dead: true }), 0), null);
 });
+
+test('validateRallyTarget rejects non-finite coordinates and unbuilt bridges', () => {
+  const isMoat = (y: number) => y >= 28 && y <= 30;
+  const structAt = (x: number, y: number) =>
+    x === 10 && y === 29 ? { type: 'bridge', built: false } : null;
+
+  assert.deepEqual(validateRallyTarget(NaN, 10, 50, 60, isMoat, structAt), {
+    valid: false,
+    reason: 'bounds',
+  });
+  assert.deepEqual(validateRallyTarget(10, Infinity, 50, 60, isMoat, structAt), {
+    valid: false,
+    reason: 'bounds',
+  });
+  assert.deepEqual(validateRallyTarget(10, 29, 50, 60, isMoat, structAt), {
+    valid: false,
+    reason: 'water',
+  });
+});
+

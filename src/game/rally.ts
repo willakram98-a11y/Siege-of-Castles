@@ -49,6 +49,9 @@ export function validateRallyTarget(
   isMoatFn: (row: number) => boolean,
   structAtFn: (col: number, row: number) => { type: string; built?: boolean } | null | undefined
 ): { valid: boolean; reason?: 'bounds' | 'water' } {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    return { valid: false, reason: 'bounds' };
+  }
   const gx = Math.floor(x);
   const gy = Math.floor(y);
   if (gx < 0 || gy < 0 || gx >= cols || gy >= rows) {
@@ -56,7 +59,7 @@ export function validateRallyTarget(
   }
   if (isMoatFn(gy)) {
     const s = structAtFn(gx, gy);
-    if (!s || s.type !== 'bridge') {
+    if (!s || s.type !== 'bridge' || s.built === false) {
       return { valid: false, reason: 'water' };
     }
   }

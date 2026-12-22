@@ -78,6 +78,10 @@ export function addResourceCapped(
   maxRes: number = MAX_RES
 ): number {
   const before = clampResource(res[key] || 0, maxRes);
+  if (!Number.isFinite(amount)) {
+    res[key] = before;
+    return 0;
+  }
   const after = clampResource(before + amount, maxRes);
   res[key] = after;
   return after - before;
@@ -113,7 +117,10 @@ export function isTrainingBuildingType(type: string): boolean {
 }
 
 export function getRequiredBuildingForUnit(unitType: string): TrainingBuildingType | null {
-  return UNIT_REQUIRED_BUILDING[unitType] || null;
+  if (typeof unitType !== 'string' || !Object.prototype.hasOwnProperty.call(UNIT_REQUIRED_BUILDING, unitType)) {
+    return null;
+  }
+  return UNIT_REQUIRED_BUILDING[unitType];
 }
 
 export function getBuildingProducedUnits(buildingType: string): string[] {

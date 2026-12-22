@@ -21,6 +21,7 @@ import {
   computeAnchoredZoomTarget,
   computeGhostTopLeft,
   canUnitWork,
+  getRequiredBuildingForUnit,
   getBuildingProducedUnits,
   STARTING_RESOURCES,
   createStartingResources,
@@ -271,5 +272,19 @@ test('getBuildingProducedUnits returns each production building units and empty 
   assert.deepEqual(getBuildingProducedUnits('mine'), []);
   assert.deepEqual(getBuildingProducedUnits('wall'), []);
 });
+
+test('addResourceCapped ignores non-finite amounts and getRequiredBuildingForUnit rejects prototype keys', () => {
+  const res = { food: 120, gold: 80 };
+  assert.equal(addResourceCapped(res, 'food', NaN), 0);
+  assert.equal(res.food, 120);
+  assert.equal(addResourceCapped(res, 'gold', Infinity), 0);
+  assert.equal(res.gold, 80);
+
+  assert.equal(getRequiredBuildingForUnit('toString'), null);
+  assert.equal(getRequiredBuildingForUnit('constructor'), null);
+  assert.equal(getRequiredBuildingForUnit('__proto__'), null);
+  assert.equal(getRequiredBuildingForUnit('trebuchet'), 'workshop');
+});
+
 
 

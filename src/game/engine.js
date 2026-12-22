@@ -2830,7 +2830,8 @@ const CASTLE = (function(){
 })();
 const isRing = (T, x, y) => CASTLE[T].ringSet.has(x + ',' + y);
 const inCastle = (T, x, y, pad) => { const b = CASTLE[T].box; pad = pad || 0; return x >= b.x0 - pad && x <= b.x1 + pad && y >= b.y0 - pad && y <= b.y1 + pad; };
-const inb = (x, y) => x >= 0 && y >= 0 && x < COLS && y < ROWS;
+const hasOwn = (obj, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(obj, k);
+const inb = (x, y) => typeof x === 'number' && typeof y === 'number' && Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < COLS && y < ROWS;
 const TEAM = [
   {color:'#3b82f6', dark:'#1e3a8a', light:'#bfdbfe', rows:[MOAT_TOPS[1] + MOAT_W, ROWS - 1], front:MOAT_TOPS[1] + MOAT_W, nFront:N0 + 1, homeMoat:MOAT_TOPS[1], farMoat:MOAT_TOPS[0]},
   {color:'#e5484d', dark:'#7f1d1d', light:'#fecaca', rows:[0, MOAT_TOPS[0] - 1], front:MOAT_TOPS[0] - 2, nFront:N1 - 3, homeMoat:MOAT_TOPS[0], farMoat:MOAT_TOPS[1]},
@@ -3014,7 +3015,7 @@ function addStruct(type, team, x, y, w, h, built){
   const s = {kind:'s', id:G.nid++, type, team, x, y, w, h, maxHp:sd.hp, hp:built ? sd.hp : sd.hp*.1,
              built, progress:built ? 1 : 0, queue:isTrain ? [] : null,
              garrison:type === 'tower' ? [] : null, oreKind:type === 'mine' ? 'gold' : null,
-             muleId:0, rally:null, cd:0, dead:false, hitT:0, bonus:1, demo:false};
+             muleId:0, muleCd:0, rally:null, cd:0, dead:false, hitT:0, bonus:1, demo:false};
   if (sd.dep){ for (let dy = 0; dy < h; dy++) for (let dx = 0; dx < w; dx++) if (DEP[idx(x+dx, y+dy)] === sd.dep) s.bonus = isNeutral(y+dy) ? 2.2 : 1.7; }
   G.structs.set(s.id, s);
   for (let dy = 0; dy < h; dy++) for (let dx = 0; dx < w; dx++) G.sg[idx(x+dx, y+dy)] = s.id;
@@ -3031,6 +3032,7 @@ function bridgeMouth(X, Y){
   return false;
 }
 function canPlace(T, type, x, y, w, h){
+  if (!hasOwn(SDEF, type) || !Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0) return false;
   if (type === 'bridge'){
     if (!MOAT_TOPS.includes(y) || w !== 2 || h !== 3) return false;
     for (let dx = 0; dx < 2; dx++) for (const Y of [y - 1, y + 3]) if (structAt(x + dx, Y)) return false;
@@ -3084,9 +3086,10 @@ function destroyStruct(s, quiet){
   if (s.type === 'keep') endGame(1 - s.team);
 }
 function finishDemolish(s){
-  const c = SDEF[s.type].cost || {}, f = s.built ? .5 : .8, R = G.res[s.team], got = [];
+  if (!s || s.dead || s.team >= 2) return;
+  const c = (SDEF[s.type] && SDEF[s.type].cost) || {}, f = s.built ? .5 : .8, R = G.res[s.team], got = [];
   for (const k in c){ const v = Math.floor(c[k] * f); const added = Math.floor(addResourceCapped(R, k, v)); if (added) got.push(RICON[k] + added); }
-  if (s.queue) s.queue.forEach(q => { const uc = UDEF[q.type].cost; for (const k in uc) addResourceCapped(R, k, uc[k]); });
+  if (s.queue) s.queue.forEach(q => { const uc = hasOwn(UDEF, q.type) ? UDEF[q.type].cost : null; if (uc) for (const k in uc) addResourceCapped(R, k, uc[k]); });
   destroyStruct(s, true);
   notify(s.team, '🪓 تم هدم ' + SDEF[s.type].name + (got.length ? ' — استرددت ' + got.join(' ') : ''));
 }
@@ -3202,7 +3205,7 @@ let _visStamp = 0;
 function calcDmg(atype, t){
   if (t.kind === 's' && t.type === 'wall' && !canDamageWall(atype)) return 0;
   const ud = UDEF[atype];
-  let dmg = ud ? ud.dmg : SDEF[atype].dmg;
+  let dmg = ud ? ud.dmg : ((hasOwn(SDEF, atype) && SDEF[atype].dmg) || 0);
   if (t.kind === 'u'){
     const td = UDEF[t.type];
     const wall = onOwnWall(t);
@@ -3321,9 +3324,9 @@ function findPath(u, goal, breach, avoid, hf, maxD){
 // الخنادق تقسم الميدان إلى ثلاث مناطق لا يصل بينها إلا جسر مكتمل.
 // فحص سريع: إن كان الهدف في منطقة لا تصلها الوحدة فلا داعي للبحث عن طريق في الخريطة كلها.
 const ZONES = [[0, MOAT_TOPS[0] - 1], [N0, N1], [MOAT_TOPS[1] + MOAT_W, ROWS - 1]];
-let _zt = -1, _zb = [false, false];
+let _zG = null, _zVer = -1, _zb = [false, false];
 function moatBridged(k){
-  if (_zt !== G.t){ _zt = G.t; _zb = [false, false];
+  if (_zG !== G || _zVer !== G.sgVer){ _zG = G; _zVer = G.sgVer; _zb = [false, false];
     for (const s of G.structs.values()) if (s.type === 'bridge' && s.built) _zb[s.y === MOAT_TOPS[0] ? 0 : 1] = true; }
   return _zb[k];
 }
@@ -3381,6 +3384,7 @@ function slowAt(u, ax, ay){
   return false;
 }
 function canOccupyContinuous(u, px, py, size){
+  if (px < 0 || py < 0 || px > COLS - size || py > ROWS - size) return false;
   const m = 0.18;
   const gx0 = Math.floor(px + m), gy0 = Math.floor(py + m);
   const gx1 = Math.floor(px + size - m), gy1 = Math.floor(py + size - m);
@@ -3510,6 +3514,11 @@ function stepAlong(u, dt){
     if (canOccupyContinuous(u, px, py, size)) return true;
     // إذا كانت الوحدة على طرف خانة غير صالحة مؤقتاً، نسمح لها بالخروج باتجاه نقطة المسار
     if (!curValid){
+      if (px < 0 || py < 0 || px > COLS - size || py > ROWS - size) return false;
+      const naval = isNavalUnitType(u.type);
+      const tx = Math.max(0, Math.min(COLS - size, Math.round(px)));
+      const ty = Math.max(0, Math.min(ROWS - size, Math.round(py)));
+      if (naval ? !isMoat(ty) : (isMoat(ty) && !inWater(u.cx, u.cy, size))) return false;
       return Math.hypot(px - wx, py - wy) < Math.hypot(u.px - wx, u.py - wy);
     }
     return false;
@@ -3670,7 +3679,7 @@ function addProj(p){
 function damage(t, amt, attackerTeam, attackerType){
   if (t.dead || amt <= 0) return;
   if (!shouldDamageTarget(attackerTeam, t.team)) return;
-  if (t.kind === 's' && t.type === 'wall' && attackerType && !canDamageWall(attackerType)) return;
+  if (t.kind === 's' && t.type === 'wall' && !canDamageWall(attackerType || '')) return;
   t.hp -= amt; t.hitT = .15;
   alertHit(t);
   if (t.hp <= 0){
@@ -3679,6 +3688,7 @@ function damage(t, amt, attackerTeam, attackerType){
       if (attackerTeam === 0 || attackerTeam === 1){
         const prev = t.team;
         if (t.muleId){ const om = G.units.get(t.muleId); if (om) despawnUnit(om); t.muleId = 0; }
+        t.muleCd = 0;
         flipMineOwnership(t, attackerTeam);
         puff(t.x + t.w/2, t.y + t.h/2, TEAM[attackerTeam].color, 16, 2.2);
         notify(attackerTeam, '⛏️ تم الاستيلاء على منجم ' + (RNAME[t.oreKind] || '') + '!');
@@ -3764,7 +3774,7 @@ function doFishing(u, dt){
 function updateOrder(u, dt){
   if (u.obstacle){
     const ob = u.obstacle;
-    if (ob.dead || !inReach(u, ob) || !canHit(u, ob)) u.obstacle = null;
+    if (ob.dead || ob.team === u.team || !inReach(u, ob) || !canHit(u, ob)) u.obstacle = null;
     else { u.moving = false; attackIfReady(u, ob); return; }
   }
   switch (u.order.type){
@@ -3969,7 +3979,7 @@ function doAssault(u, dt){
 }
 function doWork(u, dt){
   const o = u.order, s = o.target;
-  if (!s || s.dead || (o.type === 'build' && s.built) || (o.type === 'repair' && (s.hp >= s.maxHp || s.demo)) || (o.type === 'demolish' && !s.demo)){ setIdle(u); return; }
+  if (!s || s.dead || s.team !== u.team || (o.type === 'build' && s.built) || (o.type === 'repair' && (s.hp >= s.maxHp || s.demo)) || (o.type === 'demolish' && !s.demo)){ setIdle(u); return; }
   const r = sRect(s);
   if (distPR(uCx(u), uCy(u), r) <= 1.05){
     u.path = []; u.moving = false; u.vx = 0; u.vy = 0;
@@ -4009,7 +4019,7 @@ function doGather(u, dt){
       const rk = u.cargo || 'food';
       const gained = Math.round(addResourceCapped(G.res[u.team], rk, u.carryAmt));
       if (gained > 0 && u.team === ME && !HEADLESS && !G.demo) G.fx.push({txt:'+' + gained + RICON[rk], x:k.x + k.w/2, y:k.y + k.h/2, vx:0, vy:FLIP ? .5 : -.5, life:1.4, max:1.4});
-      u.carryAmt = 0; u.phase = 'harvest';
+      u.carryAmt = 0; u.cargo = null; u.phase = 'harvest';
       return;
     }
     const res = ensurePath(u, 'gk' + k.id, (x, y) => distPR(x + .5, y + .5, kr) <= 1.15, false, 2.5, (x, y) => Math.max(0, distPR(x + .5, y + .5, kr) - 1.15), [kr.y, kr.y + kr.h - 1, 1.15]);
@@ -4067,6 +4077,7 @@ function doGarrison(u, dt){
   stepAlong(u, dt);
 }
 function onBuilt(s){
+  if (s.type === 'bridge') G.sgVer = (G.sgVer || 0) + 1;
   notify(s.team, '✅ اكتمل بناء: ' + SDEF[s.type].name);
   const crew = [...G.units.values()].filter(u => u.order.target === s && u.order.type === 'build');
   crew.forEach(setIdle);
@@ -4193,12 +4204,20 @@ function update(dt){
     if (!s.built || s.demo) continue;
     const sd = SDEF[s.type];
     if (s.type === 'mine' && s.team < 2){
-      if (!s.muleId || !G.units.has(s.muleId)){
-        const sp = findFreeNear(s, 1, false);
-        if (sp){
-          const mu = makeUnit('mule', s.team, sp[0], sp[1]);
-          mu.homeMineId = s.id; mu.phase = 'toMine';
-          s.muleId = mu.id;
+      if (s.muleId && !G.units.has(s.muleId)){
+        s.muleId = 0;
+        s.muleCd = 12;
+      }
+      if (!s.muleId){
+        if (s.muleCd > 0) s.muleCd -= dt;
+        else {
+          const sp = findFreeNear(s, 1, false);
+          if (sp){
+            const mu = makeUnit('mule', s.team, sp[0], sp[1]);
+            mu.homeMineId = s.id; mu.phase = 'toMine';
+            s.muleId = mu.id;
+            s.muleCd = 0;
+          }
         }
       }
     }
@@ -5373,7 +5392,7 @@ function drawSelectionBox(x0, y0, x1, y1){
 }
 
 function issueUnitClickCommand(cx, cy, s, mx, my, hit){
-  const ids = selIds(), units = [...selection];
+  const ids = selIds(), units = [...selection].filter(u => !u.dead);
   const done = () => {
     selection.clear();
     if (autoCmd && tab === 'cmd'){ autoCmd = false; setTab(null); }
@@ -5776,27 +5795,36 @@ function act(c){
   execCmd(ME, c);
 }
 function execCmd(T, c){
-  if (!G || !c) return;
+  if (!G || !c || typeof c !== 'object' || Array.isArray(c)) return;
   if (c.c === 'pause'){ setPaused(true); return; }
   if (c.c === 'resume'){ setPaused(false); return; }
   if (G.over || G.paused) return;
-  const us = (Array.isArray(c.ids) ? c.ids : []).map(id => G.units.get(id)).filter(u => u && u.team === T);
+  const seenIds = new Set();
+  const us = [];
+  if (Array.isArray(c.ids)){
+    for (const id of c.ids){
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      const u = G.units.get(id);
+      if (u && !u.dead && u.team === T && u.type !== 'mule') us.push(u);
+    }
+  }
   switch (c.c){
     case 'train': cmdTrain(T, c.type); break;
     case 'place': cmdPlace(T, c, us); break;
-    case 'move': if (us.length && inb(c.x, c.y)) moveGroup(us, c.x | 0, c.y | 0); break;
-    case 'attack': { const t = c.k === 'u' ? G.units.get(c.id) : G.structs.get(c.id); if (t && !t.dead && t.team !== T) us.forEach(u => setOrder(u, {type:'attack', target:t})); break; }
-    case 'work': { const s = G.structs.get(c.id); if (s && s.team === T && ['build','repair','demolish'].includes(c.k)) us.forEach(u => orderWork(u, c.k, s)); break; }
+    case 'move': if (us.length && Number.isFinite(c.x) && Number.isFinite(c.y) && inb(Math.floor(c.x), Math.floor(c.y))) moveGroup(us, Math.floor(c.x), Math.floor(c.y)); break;
+    case 'attack': { if (c.k !== 'u' && c.k !== 's') break; const t = c.k === 'u' ? G.units.get(c.id) : G.structs.get(c.id); if (t && !t.dead && t.team !== T) us.forEach(u => setOrder(u, {type:'attack', target:t})); break; }
+    case 'work': { const s = G.structs.get(c.id); if (s && !s.dead && s.team === T && ['build','repair','demolish'].includes(c.k)) us.forEach(u => orderWork(u, c.k, s)); break; }
     case 'gather': {
       const workers = us.filter(u => u.type === 'worker');
       if (!workers.length) break;
       if (c.k === 'farm'){
         const s = G.structs.get(c.id);
-        if (s && s.team === T && s.type === 'farm' && s.built && !s.demo){
+        if (s && !s.dead && s.team === T && s.type === 'farm' && s.built && !s.demo){
           workers.forEach(u => { u.phase = 'harvest'; u.gatherT = 0; setOrder(u, {type:'gather', k:'farm', target:s}); });
         }
-      } else if (inb(c.x, c.y) && !G.sg[idx(c.x | 0, c.y | 0)] && DEP[idx(c.x | 0, c.y | 0)]){
-        const gx = c.x | 0, gy = c.y | 0, rk = DEP[idx(gx, gy)];
+      } else if (Number.isFinite(c.x) && Number.isFinite(c.y) && inb(Math.floor(c.x), Math.floor(c.y)) && !G.sg[idx(Math.floor(c.x), Math.floor(c.y))] && DEP[idx(Math.floor(c.x), Math.floor(c.y))]){
+        const gx = Math.floor(c.x), gy = Math.floor(c.y), rk = DEP[idx(gx, gy)];
         workers.forEach(u => { u.phase = 'harvest'; u.gatherT = 0; setOrder(u, {type:'gather', k:'dep', x:gx, y:gy, res:rk}); });
       }
       break;
@@ -5816,12 +5844,12 @@ function execCmd(T, c){
   }
 }
 function cmdCancelTrain(T, s, qIdx){
-  if (!s || s.dead || s.team !== T || !Array.isArray(s.queue) || qIdx < 0 || qIdx >= s.queue.length) return;
+  if (!s || s.dead || s.team !== T || !Array.isArray(s.queue) || !Number.isInteger(qIdx) || qIdx < 0 || qIdx >= s.queue.length) return;
   const item = s.queue.splice(qIdx, 1)[0];
-  if (item && UDEF[item.type] && UDEF[item.type].cost){
+  if (item && hasOwn(UDEF, item.type) && UDEF[item.type].cost){
     const cost = UDEF[item.type].cost;
     for (const k of Object.keys(cost)){
-      G.res[T][k] = Math.min(MAX_RES, (G.res[T][k] || 0) + cost[k]);
+      addResourceCapped(G.res[T], k, cost[k]);
     }
   }
   notify(T, '✖ تم إلغاء تدريب: ' + ((item && UDEF[item.type] && UDEF[item.type].name) || ''));
@@ -5832,13 +5860,14 @@ function cmdCancelTrain(T, s, qIdx){
 }
 function cmdRally(T, s, x, y){
   if (!isTrainingBuilding(s, T)) return;
-  if (x == null || y == null || x < 0 || y < 0){
+  if (x == null || y == null || (typeof x === 'number' && Number.isFinite(x) && x < 0) || (typeof y === 'number' && Number.isFinite(y) && y < 0)){
     s.rally = null;
     notify(T, '✖ تم إلغاء نقطة التجمع: ' + SDEF[s.type].name);
     if (!HEADLESS && T === ME && selectedStruct === s) renderStructBar();
     return;
   }
-  const gx = x | 0, gy = y | 0;
+  if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) return;
+  const gx = Math.floor(x), gy = Math.floor(y);
   const v = validateRallyTarget(gx, gy, COLS, ROWS, isMoat, structAt);
   if (!v.valid){
     notify(T, v.reason === 'water' ? 'لا يمكن وضع نقطة التجمع في الماء' : 'الموقع غير صالح');
@@ -5850,7 +5879,7 @@ function cmdRally(T, s, x, y){
 }
 function missingFor(T, c){ return Object.keys(c).filter(k => G.res[T][k] < c[k]).map(k => `${RICON[k]} ينقصك ${Math.ceil(c[k] - G.res[T][k])}`).join('، '); }
 function cmdTrain(T, type){
-  if (!UDEF[type]) return;
+  if (!hasOwn(UDEF, type)) return;
   const pref = (!HEADLESS && T === ME && selectedStruct && selectedStruct.team === T) ? selectedStruct : null;
   const chk = canTrainUnitCheck(type, G.structs.values(), G.units.values(), G.res[T], UDEF[type].cost, T, pref);
   if (!chk.ok){
@@ -5871,8 +5900,10 @@ function cmdTrain(T, type){
   if (!HEADLESS && T === ME){ renderStructBar(); updateHud(); }
 }
 function cmdPlace(T, c, us){
+  if (!hasOwn(SDEF, c.type)) return;
   const sd = SDEF[c.type];
   if (!sd || !sd.cost) return;
+  if (!Number.isInteger(c.x) || !Number.isInteger(c.y) || !Number.isInteger(c.w) || !Number.isInteger(c.h)) return;
   const okDims = (c.w === sd.w && c.h === sd.h) || (c.type !== 'bridge' && c.w === sd.h && c.h === sd.w);
   if (!okDims || !canPlace(T, c.type, c.x, c.y, c.w, c.h)){ notify(T, 'الموقع غير صالح'); return; }
   if (!canAfford(T, sd.cost)){ notify(T, missingFor(T, sd.cost)); return; }
@@ -5881,7 +5912,7 @@ function cmdPlace(T, c, us){
 }
 function cmdRepair(T, s, us){
   if (!s || s.dead || s.team !== T || !s.built || s.hp >= s.maxHp || s.demo) return;
-  let ws = us.filter(u => u.type !== 'trebuchet' && u.type !== 'ballista' && !isNavalUnitType(u.type));
+  let ws = us.filter(u => canUnitWork(u.type));
   if (!ws.length){ const u = nearestWorker(T, s, true) || nearestWorker(T, s, false); if (u) ws = [u]; }
   if (!ws.length){ notify(T, 'لا يوجد عامل متاح للإصلاح'); return; }
   ws.forEach(u => orderWork(u, 'repair', s));
@@ -5896,7 +5927,7 @@ function cmdDemolish(T, s, us){
   }
   s.demo = true;
   for (const u of G.units.values()) if ((u.order.type === 'build' || u.order.type === 'repair') && u.order.target === s) setIdle(u);
-  let ws = us.filter(u => u.type !== 'trebuchet' && u.type !== 'ballista' && !isNavalUnitType(u.type));
+  let ws = us.filter(u => canUnitWork(u.type));
   if (!ws.length){ const u = nearestWorker(T, s, true) || nearestWorker(T, s, false); if (u) ws = [u]; }
   ws.forEach(u => orderWork(u, 'demolish', s));
   notify(T, ws.length ? '🪓 عامل في طريقه لهدم ' + SDEF[s.type].name : '⏳ سيبدأ الهدم حين يتوفر عامل');
@@ -5948,16 +5979,15 @@ function cmdGroup(T, k, sel){
     const archers = sel.filter(u => canGarrisonUnitType(u.type)); let placed = 0;
     for (const u of archers){ const w = freeWallCellExcl(T, u); if (w){ setOrder(u, {type:'move', x:w[0], y:w[1]}); placed++; } }
     if (k === 'defend'){
-      const b = CASTLE[T].box, others = sel.filter(u => !canGarrisonUnitType(u.type) && u.type !== 'trebuchet' && u.type !== 'ballista' && !isNavalUnitType(u.type));
+      const b = CASTLE[T].box, others = sel.filter(u => !canGarrisonUnitType(u.type) && !isNavalUnitType(u.type));
       if (others.length) moveGroup(others, MIDX, T === 0 ? b.y0 - 2 : b.y1 + 2);
-      sel.filter(u => u.type === 'trebuchet' || u.type === 'ballista').forEach(u => setOrder(u, {type:'assault'}));
       notify(T, '🛡️ اتخاذ مواقع دفاعية');
     }
     else notify(T, archers.length ? (placed ? '🧱 الرماة يعتلون السور' : 'لا توجد أماكن شاغرة على السور') : 'هذا الأمر للرماة والنشابين فقط');
   }
 }
 function freeWallCellExcl(T, u){
-  const taken = new Set([...G.units.values()].filter(v => v !== u && v.order.type === 'move').map(v => v.order.x + ',' + v.order.y));
+  const taken = new Set([...G.units.values()].filter(v => v !== u && v.team === T && v.order.type === 'move').map(v => v.order.x + ',' + v.order.y));
   return freeWallCell(T, u, taken);
 }
 
@@ -6481,7 +6511,7 @@ function prodPops(dt){
       s.popT = 6;
       const k = Object.keys(p)[0];
       if ((G.res[ME][k] || 0) < MAX_RES){
-        G.fx.push({txt:'+' + Math.round(p[k] * s.bonus * RES_RATE * 6) + RICON[k], x:s.x + s.w / 2, y:s.y + (FLIP ? s.h - .3 : .3), vx:0, vy:FLIP ? .5 : -.5, life:1.5, max:1.5});
+        G.fx.push({txt:'+' + Math.round(p[k] * s.bonus * 6) + RICON[k], x:s.x + s.w / 2, y:s.y + (FLIP ? s.h - .3 : .3), vx:0, vy:FLIP ? .5 : -.5, life:1.5, max:1.5});
       }
     }
   }
@@ -6524,17 +6554,20 @@ function guestShell(){
        paused:false, speed:1, overT:0, shake:0, lastAlert:null, alertT:[-99,-99], pingT:[0,0], lastSnap:performance.now(), gotFull:false};
 }
 function applySnap(m){
+  if (!m || !Array.isArray(m.r) || m.r.length < 5 || !Array.isArray(m.u) || !Array.isArray(m.s) || !Array.isArray(m.sr) || !Array.isArray(m.p) || !Array.isArray(m.f) || !Array.isArray(m.e)) return;
   G.lastSnap = performance.now();
   if (m.full) G.gotFull = true;
   else if (!G.gotFull){ netSend({m:'full'}); return; }
-  G.t = m.t;
+  if (Number.isFinite(m.t)) G.t = m.t;
   const R = G.res[ME]; [R.food, R.gold, R.iron, R.wood, R.stone] = m.r.map(v => clampResource(v));
   // الوحدات
   const seen = new Set();
   for (const a of m.u){
+    if (!Array.isArray(a)) continue;
     let u = G.units.get(a[0]);
     if (!u){
-      const type = UT[a[1]], d = UDEF[type];
+      const type = UT[a[1]], d = hasOwn(UDEF, type) ? UDEF[type] : null;
+      if (!d) continue;
       u = {kind:'u', id:a[0], type, team:a[2], size:d.size, maxHp:d.hp, hp:a[5], px:a[3], py:a[4], cx:a[6], cy:a[7], vx:0, vy:0, path:[], order:{type:'idle'}, hitT:0, lunge:0, lx:0, ly:0, fire:0, cd:0, dead:false, cargo:null, carryAmt:0};
       G.units.set(u.id, u);
     }
@@ -6558,8 +6591,9 @@ function applySnap(m){
     for (const s of [...G.structs.values()]) if (!ids.has(s.id)){ s.dead = true; G.structs.delete(s.id); if (selectedStruct === s){ selectedStruct = null; structInfoOpen = false; rallyDirty = true; } if (rallyMode === s) cancelPlace(); sgDirty = true; }
   }
   for (const a of m.s){
+    if (!Array.isArray(a)) continue;
     let s = G.structs.get(a[0]);
-    if (!s){ s = {kind:'s', id:a[0], type:ST[a[1]], team:a[2], x:a[3], y:a[4], w:a[5], h:a[6], hitT:0, dead:false, cd:0, hp:a[7], rally:null, garrison:null, oreKind:null}; G.structs.set(s.id, s); sgDirty = true; }
+    if (!s){ const stType = ST[a[1]]; if (!hasOwn(SDEF, stType)) continue; s = {kind:'s', id:a[0], type:stType, team:a[2], x:a[3], y:a[4], w:a[5], h:a[6], hitT:0, dead:false, cd:0, hp:a[7], rally:null, garrison:null, oreKind:null}; G.structs.set(s.id, s); sgDirty = true; }
     if (a[7] < s.hp - .5 && s.built) s.hitT = .15;
     s.team = a[2];
     s.hp = a[7]; s.maxHp = a[8]; s.built = !!a[9]; s.progress = a[10] / 100; s.demo = !!a[11]; s.castle = !!a[12]; s.bonus = a[13] / 10;
@@ -6637,7 +6671,7 @@ function onNetMsg(m){
       break;
     case 'start': if (NET.role === 'guest') guestStart(); break;
     case 's': if (NET.role === 'guest'){ if (!G || !G.mp) guestStart(); applySnap(m); } break;
-    case 'c': if (NET.role === 'host' && G && G.mp) execCmd(1, m.c); break;
+    case 'c': if (NET.role === 'host' && G && G.mp && m.c && typeof m.c === 'object' && !Array.isArray(m.c)) execCmd(1, m.c); break;
     case 'full': if (NET.role === 'host' && G && G.mp) G.netFull = true; break;
     case 'rematch': if (NET.role === 'host' && G && G.mp && G.over) hostStartMatch(); break;
     case 'bye': netLost('left'); break;
