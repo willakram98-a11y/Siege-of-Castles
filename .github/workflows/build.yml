@@ -1,0 +1,51 @@
+name: Build & Check
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Typecheck, Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck (lint)
+        run: npm run lint
+
+      - name: Run game logic tests
+        run: |
+          node --import 'data:text/javascript,import{register}from"node:module";const h=`import{existsSync}from"node:fs";import{fileURLToPath,pathToFileURL}from"node:url";import path from"node:path";export async function resolve(s,c,n){if((s.startsWith("./")||s.startsWith("../"))&&!path.extname(s)&&c.parentURL){const d=path.dirname(fileURLToPath(c.parentURL));for(const e of[".ts",".js"]){const p=path.join(d,s+e);if(existsSync(p))return{url:pathToFileURL(p).href,shortCircuit:true}}}return n(s,c)}`;register("data:text/javascript,"+encodeURIComponent(h));' --test src/game/*.test.ts
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: siege-of-castles-dist
+          path: dist/
+          retention-days: 14
