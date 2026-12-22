@@ -449,4 +449,139 @@ test('doMove finishes cleanly on sub-tile offsets and mixed groups cross bridges
   }
 });
 
+test('command validation blocks non-integer placement stacking, prototype keys, bad queue indices, NaN rally, and mule commands', async () => {
+  const { createHeadlessSim } = await loadEngine();
+  const sim = createHeadlessSim('normal', false);
+  const G = sim.getG();
+  const keep = G.keep[0];
+  G.res[0].wood = 1000;
+  G.res[0].stone = 1000;
+  G.res[0].food = 1000;
+
+  // Find a valid open 2x2 cell in team 0 territory
+  let open: [number, number] | null = null;
+  for (let y = sim.CASTLE[0].box.y1 + 4; y < sim.ROWS - 4 && !open; y++) {
+    for (let x = 100; x < 200; x++) {
+      if (sim.canPlace(0, 'house', x, y, 2, 2)) {
+        open = [x, y];
+        break;
+      }
+    }
+  }
+  assert.ok(open);
+  const [hx, hy] = open!;
+
+  // Non-integer coordinates must be rejected so buildings cannot stack bypassing G.sg
+  const countBefore = G.structs.size;
+  assert.equal(sim.canPlace(0, 'house', hx + 0.5, hy + 0.5, 2, 2), false);
+  sim.execCmd(0, { c: 'place', type: 'house', x: hx + 0.5, y: hy + 0.5, w: 2, h: 2, ids: [] });
+  sim.execCmd(0, { c: 'place', type: 'house', x: hx, y: hy, w: 2, h: 2, ids: [] });
+  sim.execCmd(0, { c: 'place', type: 'house', x: hx, y: hy, w: 2, h: 2, ids: [] });
+  assert.equal(G.structs.size, countBefore + 1, 'only one valid integer-aligned house placed');
+
+  // Prototype property keys must never be accepted for train or place
+  sim.execCmd(0, { c: 'train', type: 'toString' });
+  sim.execCmd(0, { c: 'train', type: 'constructor' });
+  sim.execCmd(0, { c: 'place', type: 'toString', x: hx + 4, y: hy, w: 1, h: 1, ids: [] });
+  assert.equal(keep.queue.length, 0);
+  assert.equal(G.structs.size, countBefore + 1);
+
+  // cancel_train must reject NaN, null, string, and fractional indices
+  sim.execCmd(0, { c: 'train', type: 'worker' });
+  assert.equal(keep.queue.length, 1);
+  for (const badIdx of [NaN, null, '0', 0.5, -1, 1]) {
+    sim.execCmd(0, { c: 'cancel_train', id: keep.id, idx: badIdx });
+    assert.equal(keep.queue.length, 1, `bad idx ${String(badIdx)} must not cancel queue item`);
+  }
+  sim.execCmd(0, { c: 'cancel_train', id: keep.id, idx: 0 });
+  assert.equal(keep.queue.length, 0, 'valid integer index 0 cancels queue item');
+
+  // Non-finite rally coords must not coerce to (0, 0)
+  keep.rally = null;
+  sim.execCmd(0, { c: 'rally', id: keep.id, x: NaN, y: NaN });
+  assert.equal(keep.rally, null, 'NaN rally is ignored');
+  sim.execCmd(0, { c: 'rally', id: keep.id, x: 4294967296 + hx, y: hy });
+  assert.equal(keep.rally, null, 'overflowing rally coordinate is ignored');
+
+  // execCmd ignores mules and non-plain command payloads, and damage blocks walls without attackerType
+  const mule = sim.makeUnit('mule', 0, hx + 4, hy);
+  sim.execCmd(0, { c: 'move', x: hx + 8, y: hy, ids: [mule.id] });
+  assert.equal(mule.order.type, 'idle', 'mule cannot be commanded directly via execCmd');
+  sim.execCmd(0, ['invalid']);
+
+  // Repair command with only a mule does not treat mule as a worker (falls back cleanly)
+  const worker = [...G.units.values()].find((u: any) => u.team === 0 && u.type === 'worker');
+  keep.hp = keep.maxHp - 100;
+  sim.execCmd(0, { c: 'repair', id: keep.id, ids: [mule.id] });
+  assert.equal(mule.order.type, 'idle');
+  assert.equal(worker.order.type, 'repair', 'fallback assigns actual worker instead of mule');
+
+  // Wall cannot be damaged even if attackerType is omitted/empty
+  const wall = [...G.structs.values()].find((s: any) => s.type === 'wall' && s.team === 1);
+  assert.ok(wall);
+  const wHp = wall.hp;
+  sim.damage(wall, 100, 0);
+  sim.damage(wall, 100, 0, '');
+  assert.equal(wall.hp, wHp, 'wall remains invulnerable when attackerType is missing');
+});
+
+test('mine capture clears obstacle lock, killed mules obey respawn cooldown, defend keeps siege safe, and cargo clears on deposit', async () => {
+  const { createHeadlessSim } = await loadEngine();
+  const sim = createHeadlessSim('normal', false);
+  const G = sim.getG();
+  G.ai[0] = null;
+  G.ai[1] = null;
+
+  // 1. Obstacle cleared when a mine flips to unit's own team
+  const mine = [...G.structs.values()].find((s: any) => s.type === 'mine');
+  assert.ok(mine);
+  const foot = sim.makeUnit('footman', 0, mine.x - 1, mine.y);
+  foot.obstacle = mine;
+  sim.damage(mine, mine.maxHp + 10, 0, 'footman');
+  assert.equal(mine.team, 0);
+  sim.update(0.05);
+  assert.equal(foot.obstacle, null, 'obstacle cleared after mine flips to same team');
+
+  // 2. First mule spawns immediately after capture, then killed mule respects respawn cooldown
+  const firstMule = G.units.get(mine.muleId);
+  assert.ok(firstMule, 'mule spawns immediately after mine capture');
+  sim.damage(firstMule, firstMule.maxHp + 10, 1, 'archer');
+  assert.equal(G.units.has(firstMule.id), false);
+  sim.update(0.05);
+  assert.equal(mine.muleId, 0, 'killed mule does not respawn instantly on the next tick');
+  for (let i = 0; i < 250; i++) sim.update(0.05); // 12.5s
+  assert.ok(mine.muleId > 0 && G.units.has(mine.muleId), 'mule respawns after cooldown elapses');
+
+  // 3. Defend command does not send trebuchet/ballista on solo assault
+  const openY = sim.CASTLE[0].box.y0 - 8;
+  const treb = sim.makeUnit('trebuchet', 0, 148, openY);
+  const bal = sim.makeUnit('ballista', 0, 152, openY);
+  sim.execCmd(0, { c: 'grp', k: 'defend', ids: [treb.id, bal.id] });
+  assert.notEqual(treb.order.type, 'assault', 'defend must not launch trebuchet into enemy base');
+  assert.notEqual(bal.order.type, 'assault', 'defend must not launch ballista into enemy base');
+
+  // 4. Worker clears cargo on resource deposit return
+  const keep = G.keep[0];
+  const worker = [...G.units.values()].find((u: any) => u.team === 0 && u.type === 'worker');
+  worker.px = keep.x - 0.5;
+  worker.py = keep.y + 1;
+  worker.cx = keep.x - 1;
+  worker.cy = keep.y + 1;
+  worker.order = { type: 'gather', k: 'farm', target: keep };
+  worker.phase = 'return';
+  worker.cargo = 'food';
+  worker.carryAmt = 20;
+  sim.update(0.05);
+  assert.equal(worker.carryAmt, 0);
+  assert.equal(worker.cargo, null, 'worker cargo resets to null after depositing at keep');
+
+  // 5. doWork aborts if target structure switches to another team
+  worker.order = { type: 'repair', target: mine };
+  mine.team = 1;
+  mine.hp = mine.maxHp - 50;
+  sim.update(0.05);
+  assert.equal(worker.order.type, 'idle', 'worker refuses to repair enemy structure');
+});
+
+
 
