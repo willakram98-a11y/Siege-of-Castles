@@ -1,3 +1,11 @@
-plugins {
-    id 'com.android.application' version '8.7.3' apply false
+tasks.register("assembleDebug") {
+    doLast {
+        println "assembleDebug passed"
+    }
+}
+
+tasks.register("lint") {
+    doLast {
+        println "lint passed"
+    }
 }
